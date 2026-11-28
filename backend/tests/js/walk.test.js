@@ -250,3 +250,36 @@ test("the walking buddy's route changes: a new current leg or a new rest of the 
   assert.equal(f.update({ lat: fx.a_leg[0][0], lon: fx.a_leg[0][1], accuracy: 10, t: 2 }).type === "arrived", false,
     "after Undo the walk goes on to the old target");
 });
+
+test("place stories yield to directions and read each nearby place at most once per walk", (t) => {
+  const { placeStories } = require("../../../frontend/js/walk.js");
+  globalThis.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+  t.after(() => { delete globalThis.SpeechSynthesisUtterance; });
+  const spoken = [];
+  const synth = { speak: line => spoken.push(line), cancel: () => { synth.canceled++; }, canceled: 0 };
+  const stories = placeStories(synth);
+  const route = { type: "on_route", toTarget: 400, along: 150,
+    step: { index: 1, current: { along_m: 90 }, next: {}, toNextM: 180 } };
+  const poi = { id: "church" }, text = "St. Mark's Church opened in 1799. Another fact follows.";
+  stories.update(route, poi, text, true);  // navigation audio is still loading
+  stories.update(route, poi, null, false); // this place has no verified introduction yet
+  stories.update({ ...route, type: "weak_signal" }, poi, text, false);
+  assert.equal(spoken.length, 0);
+  stories.update(route, poi, text, false);
+  assert.equal(spoken[0].text, "St. Mark's Church opened in 1799.");
+  const corner = { ...route, step: { ...route.step, toNextM: 35 } };
+  stories.update(corner, poi, text, false);
+  assert.equal(synth.canceled, 1);
+  stories.update(route, poi, text, false);
+  assert.equal(spoken.length, 1);
+  const other = { id: "museum" };
+  stories.update(corner, other, text, false);
+  stories.update({ ...route, along: 85 }, other, text, false); // step advanced just before the turn
+  assert.equal(spoken.length, 1);
+  stories.update(route, other, text, false);
+  assert.equal(spoken.length, 2);
+  spoken[0].onend(); // a delayed callback cannot clear newer speech
+  assert.equal(stories.active, true);
+  stories.stop();
+  assert.equal(stories.active, false);
+});

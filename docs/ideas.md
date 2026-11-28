@@ -15,7 +15,6 @@ goes on this list instead of into the code. Each entry: what, why, and a rough c
 
 | Idea | Why | Rough cost |
 | --- | --- | --- |
-| Speak the place intros on walks (opt-in, after the turn prompts) | hands-free walks | small: reuse `say()`, skip during turns |
 | "Uptown / downtown" wording on Manhattan's grid instead of compass words | how New Yorkers give directions; the grid is rotated 29° | small, in `directions.py` |
 | Share live progress with the other walker ("2 min away") | the arrival gap is the most common worry | large: needs a relay and consent; privacy review |
 | Background tracking via a native wrapper (PWA cannot) | screen must stay on today | large; out of scope for a web app |

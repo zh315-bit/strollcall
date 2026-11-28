@@ -243,3 +243,26 @@ def plan_solo(origin: Point, intent: WalkIntent, places, routing, depart_at: dat
         plan.failure = _solo_failure(plan.stats, intent, replan)
     log.info("solo plan: %s", plan.status)
     return plan
+
+
+def revisit_destination(origin: Point, destination_id: str, last_location: Point, minutes: int,
+                        places, routing, depart_at: datetime) -> SoloPlan:
+    """Resolve the saved place against today's dataset and check the actual outbound leg."""
+    nearby = places.destination_candidates(*last_location, 400)
+    dest = next((p for p in nearby if p.id == destination_id), None)
+    if dest is None:
+        return SoloPlan(status="destination_unavailable", error="This place could not be found in the current map data.")
+    leg = routing.walk(origin, (dest.lat, dest.lon))
+    arrival = depart_at + timedelta(minutes=leg.duration_min)
+    opened = is_open(dest.opening_hours, arrival)
+    if opened is False:
+        return SoloPlan(status="destination_closed", error=f"{dest.name} is listed as closed when you would arrive.")
+    # The history card shows the estimated time rounded to the nearest minute.
+    estimated = int(leg.duration_min + 0.5)
+    if estimated > minutes:
+        return SoloPlan(status="over_budget", error=f"From this start, {dest.name} is about {estimated} minutes away. "
+                        "Allow more time or choose a closer start.")
+    hours = "listed as open at arrival" if opened else "opening hours unknown"
+    candidate = SoloCandidate(id=dest.id, destination_place_id=dest.id, leg=leg, total_min=leg.duration_min,
+                              score=0, rationale=f"Arrive around {arrival:%H:%M} in New York · {hours}.")
+    return SoloPlan(status="proposed", candidates=[candidate], places={dest.id: dest})

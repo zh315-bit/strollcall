@@ -31,7 +31,7 @@
 
   <div class="layout">
   <div class="pane-left">
-  <section class="card">
+  <section class="card" id="wish-card">
     <h2><span class="step-no">1</span>What kind of walk?</h2>
     <textarea id="text" placeholder="e.g. 25 minutes, quiet streets, coffee at the end" aria-describedby="text-hint"></textarea>
     <p class="muted" id="text-hint">What you type or say goes to Meta's models, which may use it to improve their
@@ -94,6 +94,9 @@
 <script>
 const state = { intent: null, inferred: [], inferredItems: [], origin: null, text: "", mode: "solo", solo: null, chosen: 0,
                 near: null, nearFor: null, nearOpen: null, passBy: [], nearSeen: [], nearMore: false, nearNote: "" };
+const revisitId = new URLSearchParams(location.hash.slice(1)).get("revisit");
+const revisit = revisitId && myWalks().find(w => w.solo === revisitId && w.dest?.id
+  && Number.isFinite(w.dest.lat) && Number.isFinite(w.dest.lon) && w.planned_min > 0);
 const $ = (id) => document.getElementById(id);
 const map = makeMap("map");
 drawCoverage(map);
@@ -152,8 +155,9 @@ function setOrigin(lat, lon) {
     state.origin = { lat, lon };
     $("origin-label").textContent = "Start point set.";
   }
+  if (revisit) clearSolo();
+  else loadNear();
   refresh();
-  loadNear();
 }
 map.on("click", (e) => setOrigin(e.latlng.lat, e.latlng.lng));
 $("locate").addEventListener("click", () => {
@@ -198,7 +202,7 @@ $("duration").addEventListener("input", () => { state.intent.duration_min = +$("
 $("endpoint").addEventListener("change", () => { state.intent.endpoint_type = $("endpoint").value || null; });
 $("strict").addEventListener("change", () => { state.intent.duration_strict = $("strict").checked; });
 
-function refresh() { $("create").disabled = !(state.intent && state.origin); }
+function refresh() { $("create").disabled = !(state.intent && state.origin && (!revisit || Number.isFinite(state.intent.duration_min))); }
 
 // ---- "Near you": 2-3 places within about 15 minutes' walk of the start point (local data, no model) ----
 
@@ -286,6 +290,7 @@ function nearCard() {
 }
 
 function showNear() {
+  if (revisit) { $("solo-result").replaceChildren(); return; }
   if (state.solo) return;  // a found walk holds this slot
   $("solo-result").replaceChildren(nearCard());
 }
@@ -356,10 +361,10 @@ function renderSolo() {
   const v = state.solo;
   const parts = [demoBanner(v.sources)];
   if (v.status !== "proposed") {
-    const msg = { no_feasible_plan: "We couldn't find a walk that fits.", routing_unavailable: "Unable to verify a walking route right now.",
+    const msg = (revisit && v.error) || { no_feasible_plan: "We couldn't find a walk that fits.", routing_unavailable: "Unable to verify a walking route right now.",
                   places_unavailable: "Place data is unavailable right now.", outside_area: v.error }[v.status] || v.status;
     parts.push(el("section", { class: "card" }, el("p", { class: "error" }, msg), v.failure ? el("p", {}, v.failure.suggestion) : null));
-    $("solo-result").replaceChildren(...parts);
+    $("solo-result").replaceChildren(...parts.filter(Boolean));
     return;
   }
   // Several walks: each whole option is a page of a swipeable deck (plandeck.js); one walk: just that page.
@@ -371,7 +376,7 @@ function renderSolo() {
     el("h2", {}, el("span", { class: "step-no" }, "3"), pages.length > 1 ? `${pages.length} walks for you` : "Your walk"),
     deck ? deck.el : pages[0],
     ...(v.notes || []).map((n) => el("p", { class: "muted" }, el("span", { class: "i i-info", "aria-hidden": "true" }), " ", n)),
-    el("p", { class: "muted" }, `Walking times assume ${options.mPerMin()} m/min. We never claim a route or place is safe, quiet or open beyond what the data says.`)));
+    el("p", { class: "muted" }, `Walking times assume ${revisit ? WALK.M_PER_MIN : options.mPerMin()} m/min. We never claim a route or place is safe, quiet or open beyond what the data says.`)));
   $("solo-result").replaceChildren(...parts.filter(Boolean));
   drawSoloRoute();
 }
@@ -401,7 +406,7 @@ function soloPage(v, c, kicker) {
     ...state.passBy.filter((p) => !c.rationale.includes(`Passes ${p.name}.`)).map((p) =>
       el("p", { class: "muted small" }, `This walk doesn't pass ${p.name}: it was a wish, not a must.`)),
     el("p", { class: "muted" }, dest.opening_hours ? `Opening hours (OpenStreetMap, as of ${(dest.fetched_at || "").slice(0, 10)}): ${dest.opening_hours}` : "Opening hours unknown."),
-    el("button", { class: "primary start-walk", onclick: () => startWalk(soloLegs(c, dest), { mPerMin: options.mPerMin(), avoid: options.value().avoid,
+    el("button", { class: "primary start-walk", onclick: () => startWalk(soloLegs(c, dest), { mPerMin: revisit ? WALK.M_PER_MIN : options.mPerMin(), avoid: revisit ? [] : options.value().avoid,
       onFinish: (done, summary) => { if (done) rememberSoloWalk({ ...summary, planned_min: Math.round(c.total_min),
         km: +km.toFixed(1),
         dest: { id: dest.id, name: dest.name, category: dest.category, lat: dest.lat, lon: dest.lon } }); } }) },
@@ -430,13 +435,22 @@ function drawSoloRoute() {
 async function findSoloWalk() {
   clearSolo();
   $("solo-result").replaceChildren(el("p", { class: "muted" }, el("span", { class: "spinner" }), "Finding a walk for you…"));
+  const origin = state.origin;
+  const minutes = state.intent.duration_min;
+  const stale = () => revisit && (state.origin !== origin || state.intent.duration_min !== minutes);
   try {
-    state.solo = await api("/api/solo/plan", { method: "POST", body: { intent: state.intent, origin: state.origin,
-      text: $("text").value.trim(), pass_by_ids: state.passBy.map((p) => p.id), options: options.value() } });
+    const result = revisit
+      ? await api("/api/solo/revisit", { method: "POST", body: { origin, duration_min: minutes,
+          destination_id: revisit.dest.id, last_location: { lat: revisit.dest.lat, lon: revisit.dest.lon } } })
+      : await api("/api/solo/plan", { method: "POST", body: { intent: state.intent, origin: state.origin,
+          text: $("text").value.trim(), pass_by_ids: state.passBy.map((p) => p.id), options: options.value() } });
+    if (stale()) return;
+    state.solo = result;
     state.chosen = 0;
     renderSolo();
     $("solo-result").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e) {
+    if (stale()) return;
     showNear();
     $("create-error").textContent = e.message === "Not Found"
       ? "This server doesn't have solo walks yet. Restart it to load the latest version."
@@ -449,7 +463,7 @@ $("create").addEventListener("click", async () => {
   $("create-error").textContent = "";
   if (state.mode === "solo") {
     await findSoloWalk();
-    $("create").disabled = false;
+    refresh();
     return;
   }
   try {
@@ -464,13 +478,30 @@ $("create").addEventListener("click", async () => {
 let savedMode = "solo";
 try { savedMode = localStorage.getItem("strollcall:mode") || "solo"; } catch (e) { /* default */ }
 const askedMode = new URLSearchParams(location.search).get("mode");
-setMode(["pair", "solo"].includes(askedMode) ? askedMode : savedMode === "pair" ? "pair" : "solo");
+if (revisit) {
+  const budget = el("input", { type: "number", min: 1, max: 120, step: 1, value: revisit.planned_min });
+  state.intent = { duration_min: revisit.planned_min };
+  budget.addEventListener("input", () => {
+    state.intent.duration_min = budget.validity.valid ? budget.valueAsNumber : NaN;
+    clearSolo(); refresh();
+  });
+  document.querySelector(".mode-switch").style.display = "none";
+  $("wish-card").replaceChildren(el("h2", {}, `Walk to ${revisit.dest.name} again`),
+    el("p", {}, "Choose where you’re starting today. We’ll check the route and opening hours for your arrival."),
+    el("label", {}, "Minutes available ", budget), el("p", {}, el("a", { href: "/walks" }, "Back to my walks")));
+  $("privacy-note").textContent = MODES.solo.privacy;
+  $("create").textContent = "Check this walk";
+  refresh();
+} else {
+  setMode(["pair", "solo"].includes(askedMode) ? askedMode : savedMode === "pair" ? "pair" : "solo");
+  if (revisitId) $("create-error").textContent = "This walk is no longer in this browser’s history.";
+}
 </script>
 <script src="/static/js/jellyradio.js"></script>
 <script>
 // The Just me / With a friend switch as a React Bits JellyRadio row; setMode() above still owns the state.
 const narrow = window.matchMedia("(max-width: 360px)").matches;  // both chips must fit a 320 px phone
-jellyRadio(document.querySelector(".mode-switch"), {
+if (!revisit) jellyRadio(document.querySelector(".mode-switch"), {
   size: narrow ? "md" : "lg", gap: narrow ? 6 : 8, radius: 22, chipColor: "color-mix(in srgb, var(--card) 88%, transparent)",
   activeColor: "var(--accent)", textColor: "var(--muted)", activeTextColor: "var(--accent-ink)",
 });

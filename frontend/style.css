@@ -284,6 +284,9 @@ body.walking { overflow: hidden; }
 .walk-step .walk-onto:empty { display: none; }
 .walk-to { margin: 0; padding: 8px 14px; border-radius: 999px; background: var(--float); box-shadow: var(--shadow-sm);
   font-weight: 700; font-size: .9rem; }
+.meetup-status p { margin: .4rem 0; }
+.meetup-status p:empty { display: none; }
+.walk-top .meetup-status { padding: 8px 12px; margin: 0; }
 .walk-notice:empty, .walk-note:empty { display: none; }
 .walk-notice { max-width: 460px; }
 .walk-notice p { margin: 0; padding: 8px 12px; border-radius: 14px; font-weight: 700; background: var(--float);

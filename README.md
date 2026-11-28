@@ -111,7 +111,9 @@ as OpenStreetMap lists them ("as of" the snapshot date); a place is called open 
 live position, remaining time, the next turn ("In 150 m: Turn left onto E 20th St", from street names along
 the graph path), a new route from where you are after 15 s more than 50 m off it, an arrival card within
 40 m, and cards for parks, historic sites, artworks, memorials and landmarks within ~40 m of the route,
-with short intros from Wikipedia. The track stays in the phone; only a re-plan sends the current position,
+with short intros from Wikipedia. Tap the book icon (*Place stories*) to hear a nearby place’s introduction
+using your browser’s voice. Each place is read at most once per walk, and turn prompts take priority.
+The track stays in the phone; only a re-plan sends the current position,
 which the server neither stores nor logs. The map-app link stays as a fallback.
 
 **The walking buddy.** The blue character on the walking screen (`frontend/js/buddy.js`,
