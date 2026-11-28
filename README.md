@@ -20,8 +20,8 @@ wishes, Muse Spark negotiates between two people and ranks the options, Muse Ima
 Voice listens. Our own walking graph of New York handles the facts: every route, minute, place and opening
 hour comes from measured data, and a checker throws out any model claim the data can't back up.
 
-Built for the Meta Global AI Developer Hackathon (Oct 28 – Nov 4, 2026). All code in this
-repository was written during the event; no code from earlier projects was reused.
+The original submission was built from scratch during the Meta Global AI Developer Hackathon
+(Oct 28 – Nov 4, 2026). Development continued after the event.
 
 ## Why not a map app, or just ask a chatbot?
 
@@ -46,7 +46,7 @@ Every figure links to the file it comes from. Every evaluation ran on cases comm
 | **10 / 10** | wishes read correctly by Muse Spark, against 7 / 10 for keyword rules ([ablation](benchmarks/2026-10-28-ablation-wishes.md?plain=1#L16)). |
 | **139,106** | nodes in our own walking graph of New York, built from OpenStreetMap; a plan takes **29 ms** (median, first run) ([benchmark](benchmarks/2026-10-31-local.md?plain=1#L3)). |
 | **0** | coordinates in any Meta request: a test records every request from solo walks, invites, voice, the buddy and the ranking, and fails on anything that looks like one ([`test_meta_privacy.py`](backend/tests/test_meta_privacy.py)). |
-| **296** | offline Python tests, plus JavaScript tests for the walking screen; they run with no network. |
+| **300** | tests pass in the offline pytest suite, including a test that runs the browser logic tests with Node.js. [Test suite](backend/tests/) |
 
 ## Contents
 
@@ -112,7 +112,8 @@ live position, remaining time, the next turn ("In 150 m: Turn left onto E 20th S
 the graph path), a new route from where you are after 15 s more than 50 m off it, an arrival card within
 40 m, and cards for parks, historic sites, artworks, memorials and landmarks within ~40 m of the route,
 with short intros from Wikipedia. Tap the book icon (*Place stories*) to hear a nearby place’s introduction
-using your browser’s voice. Each place is read at most once per walk, and turn prompts take priority.
+using your browser’s voice. Place stories are off by default and can be enabled independently of spoken
+directions. Each place is read at most once per walk, and turn prompts take priority.
 The track stays in the phone; only a re-plan sends the current position,
 which the server neither stores nor logs. The map-app link stays as a fallback.
 
@@ -130,6 +131,14 @@ for both people (not by distance on the map), keeps the arrival gap small, and t
 destination that fits both wishes. Muse Spark reconciles the two wishes, ranks the fair options and writes
 the invite line; each person sees the plan, never the other's start point.
 
+**Try a longer walk on the same invite.** If the original time budget is too short, the planner checks
+whether extra time would help. When it finds a route, either walker can tap the suggested duration to see
+the options. Both starting points and preferences carry over. The walkers can then confirm a route.
+
+**Let your friend know when you arrive.** After confirming a plan, tap *I'm on my way* or *I've arrived*
+on the invite or in walking guidance. Your friend sees the update on the same invite. While the page is
+visible, it checks for updates every five seconds.
+
 **Meet halfway, fairly (Home).** A section under the headline compares two small maps from one real
 benchmark pair: walking to the point halfway between the two starts on the map, and walking to our
 planner's meeting point. The numbers and routes are measured once on the local walking graph by
@@ -139,8 +148,13 @@ only that file (no planning at load) and hides the section without it. The curre
 2026-11-01: 6.0 and 10.8 minutes to the map midpoint (4.8 apart), 9.9 and 9.3 minutes to our meeting point
 (0.6 apart).
 
-**My walks and recaps.** Finished walks are kept on the phone (My walks); a recap can be shared as a link
-without any start point.
+**Walk to a favorite place again.** In *My walks*, tap *Walk here again* on a finished solo walk.
+The previous destination and estimated walking time are filled in. Choose today's start, adjust the time
+if needed, and tap *Check this walk*. StrollCall calculates a fresh route to that place and checks its
+listed hours for your expected arrival. It tells you if the walk needs more time or the hours are unknown.
+
+**Share a recap.** Open a finished walk with a friend in *My walks* and tap *Share recap* while the
+confirmed invite is open. The link shows the meeting point and shared route and omits both starting points.
 
 ## How it works
 
@@ -210,7 +224,8 @@ Muse Spark, with 10 of 12 valid against 12 of 12. Deployment, budget and command
 - Your start point is used to plan and is never sent to any model; Meta receives only your words, place
   names and features, and walking minutes (a test checks every request for coordinates).
 - With a friend, each person sees the plan, never the other's exact start; start points are deleted when
-  the invite expires.
+  the invite expires. Meetup updates are shared only when you tap a status button. They contain no GPS
+  coordinates, are visible only to the two walkers, and are deleted when the invite expires.
 - During a walk the track stays on the phone; only a re-plan sends the current position, which the server
   neither stores nor logs.
 - The buddy's voice: only the line being spoken is sent to ElevenLabs.
