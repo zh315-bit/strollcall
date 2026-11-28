@@ -61,6 +61,15 @@ CREATE TABLE IF NOT EXISTS invite_extra (
     private TEXT
 );
 
+-- Manual updates for a confirmed plan, removed at invite expiry.
+CREATE TABLE IF NOT EXISTS meetup_checkins (
+    token TEXT NOT NULL,
+    candidate TEXT NOT NULL,
+    role TEXT NOT NULL,
+    state TEXT NOT NULL,
+    PRIMARY KEY (token, candidate, role)
+);
+
 -- After-walk survey, one row per invite and role (a / b). Answers only, given with consent;
 -- no location. predicted_* come from the confirmed plan, for predicted-vs-actual.
 CREATE TABLE IF NOT EXISTS feedback (
@@ -228,6 +237,12 @@ def save_invite(invite, path: Path | None = None) -> None:
     )
 
 
+def adopt_failed_invite(invite, now: str) -> None:
+    """Only the first adoption can publish routes, including across workers."""
+    db().run("UPDATE invites SET status = ?, data = ? WHERE token = ? AND status = 'error' AND expires_at > ?",
+             (invite.status, invite.model_dump_json(), invite.token, now))
+
+
 def load_invite(token: str, path: Path | None = None):
     from app.models.schemas import Invite
 
@@ -252,6 +267,23 @@ def load_invite_extra(token: str, path: Path | None = None) -> tuple[dict, dict 
     if not rows:
         return {}, None
     return json.loads(rows[0]["public"]), (json.loads(rows[0]["private"]) if rows[0]["private"] else None)
+
+
+def meetup_checkins(token, candidate):
+    rows = db().query("SELECT role, state FROM meetup_checkins WHERE token = ? AND candidate = ?", (token, candidate))
+    return {row["role"]: row["state"] for row in rows}
+
+
+def save_meetup_checkin(token, candidate, role, state, now):
+    # Separate rows keep simultaneous check-ins independent. A late departure cannot undo an arrival.
+    db().run("INSERT INTO meetup_checkins (token, candidate, role, state) "
+             "SELECT token, ?, ?, ? FROM invites WHERE token = ? AND status = 'confirmed' AND expires_at > ? "
+             "ON CONFLICT (token, candidate, role) DO UPDATE SET state = excluded.state "
+             "WHERE meetup_checkins.state <> 'arrived'", (candidate, role, state, token, now))
+
+
+def clear_meetup_checkins(token):
+    db().run("DELETE FROM meetup_checkins WHERE token = ?", (token,))
 
 
 def save_feedback(token: str, role: str, data: dict, path: Path | None = None) -> None:

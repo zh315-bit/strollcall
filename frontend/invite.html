@@ -36,6 +36,7 @@
 <script src="/static/js/specular.js"></script>
 <script src="/static/js/gridmotion.js"></script>
 <script src="/static/js/backdrop.js"></script>
+<script src="/static/js/meetup.js"></script>
 <script src="/static/js/plandeck.js"></script>
 <div id="chrome-ready" hidden></div> <!-- first render waits for the scripts above (see <head>) -->
 <script src="/static/js/walk.js"></script>
@@ -49,21 +50,24 @@ if (key) store.set(`strollcall:${token}`, key);
 const app = document.getElementById("app");
 let map = null, layers = [], pollTimer = null, chosen = 0, bOrigin = null, bMarker = null;
 // The plan arrives before Muse Spark's ranking: keep the person's page across that update, by id.
+let meetup = null, navigating = false;
 let chosenId = null, moved = false, shown = "", switchedTo = null;
 
 async function load() {
+  if (navigating) return;
   try {
     const v = await api(`/api/invites/${token}`, key ? { headers: { "X-Invite-Key": key } } : {});
+    if (navigating) return;
     if (v.role === "a" || v.role === "b") rememberWalk(token, v.role);  // for My walks, on this device only
     // While the ranking is being written the page polls; redraw only when something visible changed,
     // so a swipe in progress is not reset.
-    const sig = JSON.stringify([v.status, v.explaining, v.candidates.map((c) => c.id), v.reasons, v.selected_id]);
-    if (sig !== shown || !["proposed", "confirmed"].includes(v.status)) { shown = sig; render(v); }
+    const sig = JSON.stringify([v.status, v.explaining, v.candidates.map((c) => c.id), v.reasons, v.selected_id, v.offered_duration_min]);
+    if (sig !== shown || (!v.offered_duration_min && !["proposed", "confirmed"].includes(v.status))) { shown = sig; render(v); }
     clearTimeout(pollTimer);
     if (v.status === "planning" || v.explaining) {
       pollTimer = setTimeout(load, 1500); // show each planning step as it happens
-    } else if (v.status === "pending" && v.role !== "guest") {
-      pollTimer = setTimeout(load, 5000); // A waits for B
+    } else if (v.offered_duration_min || (v.status === "pending" && v.role !== "guest")) {
+      pollTimer = setTimeout(load, 5000); // wait for the other walker
     }
   } catch (e) {
     app.replaceChildren(el("p", { class: "error" }, e.message));
@@ -75,20 +79,28 @@ function card(v) {
     v.image_url ? el("img", { class: "card-image", src: v.image_url, alt: "Illustration of two friends walking toward each other" }) : null,
     v.image_url ? el("p", { class: "muted small" }, "Illustration made with Muse Image for this kind of walk.") : null,
     el("p", { class: "invite-text" }, v.invite_text, sourceBadge(v.sources.invite_text)),
-    el("p", { class: "muted" }, `${v.a_intent.duration_min}-minute walk, ending ${v.a_intent.endpoint_type ? "at a " + prettyType(v.a_intent.endpoint_type) : "anywhere nice"}`
+    el("p", { class: "muted" }, `${v.adopted_duration_min ?? v.a_intent.duration_min}-minute walk, ending ${v.a_intent.endpoint_type ? "at a " + prettyType(v.a_intent.endpoint_type) : "anywhere nice"}`
       + (v.a_intent.vibes.length ? ` · ${v.a_intent.vibes.join(", ")}` : "")));
 }
 
 function render(v) {
   document.getElementById("banner").replaceChildren(demoBanner(v.sources) || "");
   document.getElementById("side").replaceChildren(card(v));
+  if (meetup) { meetup.stop(); meetup = null; }
   const parts = [];
   if (v.status === "expired") parts.push(el("p", { class: "error" }, "This invite has expired."));
   else if (v.status === "pending" && v.role === "a") parts.push(waitingForB(v));
   else if (v.status === "pending") parts.push(acceptForm(v));
   else if (v.status === "planning") parts.push(progressSteps(v.progress));
   else if (v.status === "error") parts.push(problem(v));
-  else parts.push(...plan(v));
+  else {
+    parts.push(...plan(v));
+    if (v.role !== "guest") {
+      meetup = meetupPanel(token, key, v, load);
+      if (v.selected_id) parts.unshift(meetup.panel);
+      else parts.push(meetup.panel);
+    }
+  }
   app.replaceChildren(...parts);
   const walked = v.role !== "guest" && finishedWalk(token);
   document.getElementById("after").replaceChildren(
@@ -200,8 +212,23 @@ function problem(v) {
   const f = v.failure;
   const msg = { no_feasible_plan: "We couldn't find a fair walk for you two.", routing_unavailable: "Unable to verify a walking route right now.",
                 places_unavailable: "Place data is unavailable right now.", model_unavailable: "Our language model is unavailable right now." }[v.error] || v.error;
+  const minutes = v.offered_duration_min;
+  const status = el("p", { class: "error", role: "status" });
+  const adopt = minutes && el("button", { class: "primary", onclick: async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    clearTimeout(pollTimer);
+    try {
+      await api(`/api/invites/${token}/adopt-duration`, { method: "POST", body: { key, duration_min: minutes } });
+      await load();
+    } catch (e) {
+      status.textContent = e.message;
+      button.disabled = false;
+      pollTimer = setTimeout(load, 5000);
+    }
+  } }, `Use ${minutes} minutes and see routes`);
   return el("section", { class: "card" }, el("p", { class: "error" }, msg),
-    f ? el("p", {}, f.suggestion) : null,
+    f ? el("p", {}, f.suggestion) : null, adopt, minutes ? status : null,
     v.error === "routing_unavailable" ? el("p", { class: "muted" }, "Open a map app to plan the walk yourselves.") : null);
 }
 
@@ -210,7 +237,7 @@ function plan(v) {
   const label = (c, i) => `${i === 0 ? "Best" : `Option ${i + 1}`} · ${v.places[c.meeting_place_id].name}`;
   const pages = v.candidates.map((c, i) => planPage(v, c, v.candidates.length > 1 ? label(c, i) : null));
   const at = chosenId ? v.candidates.findIndex((c) => c.id === chosenId) : -1;
-  chosen = moved && at >= 0 ? at : 0;
+  chosen = moved && at >= 0 ? at : Math.max(0, v.candidates.findIndex(c => c.id === v.selected_id));
   // Muse Spark put another option first: turn the deck from the planner's pick to it, once, unless the
   // person has already turned the deck themselves; and say so.
   const changed = v.top_changed && !v.explaining ? v.top_changed : null;
@@ -312,12 +339,17 @@ function walkThePlan(v, c) {
   const meet = v.places[c.meeting_place_id], dest = v.places[c.endpoint_place_id];
   const mine = v.role === "b" ? c.b_leg : c.a_leg;
   clearTimeout(pollTimer);
+  navigating = true;
   startWalk([
     { id: meet.id, name: meet.name, kind: "meetup", target: [meet.lat, meet.lon], geometry: mine.geometry,
       steps: mine.steps, pois: mine.pois },
     { id: dest.id, name: dest.name, kind: "destination", target: [dest.lat, dest.lon], geometry: c.shared_leg.geometry,
       steps: c.shared_leg.steps, pois: c.shared_leg.pois },
-  ], { withFriend: true, onFinish: (done, summary) => { if (done) rememberFinishedWalk(token, { ...summary, role: v.role }); load(); } });
+  ], { withFriend: true, meetupPanel: c.id === v.selected_id ? meetup?.panel : null,
+    onFinish: (done, summary) => {
+      if (done) rememberFinishedWalk(token, { ...summary, role: v.role });
+      navigating = false; shown = ""; load();
+    } });
 }
 
 function drawPlan(v) {

@@ -381,3 +381,73 @@ def test_parse_cache_shares_a_running_parse_and_skips_fallbacks(monkeypatch):
     from app.services import intent
 
     assert [f.result().source for _, f in intent._parsed.values()] == ["meta"]  # only the Meta parse is kept
+
+
+def test_adopt_verified_duration_on_same_invite(town):
+    from app.providers import get_routing
+
+    # Lengthen the grid's walking times until the original 15 minutes cannot fit.
+    get_routing().graph.csr.data *= 4
+    body = create(town)
+    url = f"/api/invites/{body['token']}"
+    b_key = client.post(url + "/accept", json={"b_origin": town["b"]}).json()["b_key"]
+
+    def read(key):
+        return client.get(url, headers={"X-Invite-Key": key}).json()
+
+    def adopt(key, minutes):
+        return client.post(url + "/adopt-duration", json={"key": key, "duration_min": minutes})
+
+    failed = read(b_key)
+    minutes = failed["offered_duration_min"]
+    assert failed["error"] == "no_feasible_plan" and 15 < minutes <= 60
+    assert not failed["candidates"] and read("guest")["offered_duration_min"] is None
+    assert adopt("guest", minutes).status_code == 403
+    assert adopt(b_key, 15).status_code == 409
+    proposed = adopt(b_key, minutes).json()
+    assert proposed["status"] == "proposed" and proposed["adopted_duration_min"] == minutes
+    assert proposed["failure"] is None and proposed["error"] is None
+    assert proposed["offered_duration_min"] is None and proposed["candidates"]
+    assert proposed["a_intent"] == failed["a_intent"] and proposed["b_intent"] == failed["b_intent"]
+    a_view = read(body["a_key"])
+    assert a_view["candidates"][0]["id"] == proposed["candidates"][0]["id"]
+    assert a_view["candidates"][0]["a_leg"]["steps"] and not proposed["candidates"][0]["a_leg"]["steps"]
+    confirmed = client.post(url + "/confirm", json={"key": body["a_key"]}).json()
+    assert confirmed["status"] == "confirmed"
+    assert adopt(b_key, minutes).json()["selected_id"] == confirmed["selected_id"]
+
+
+def test_manual_meetup_updates_are_private_and_monotonic(town):
+    from app.models.db import meetup_checkins
+
+    body = create(town)
+    token = body["token"]
+    url = f"/api/invites/{token}"
+    a = {"X-Invite-Key": body["a_key"]}
+    accepted = client.post(url + "/accept", json={"b_origin": town["b"]}).json()
+    b = {"X-Invite-Key": accepted["b_key"]}
+    status_url = url + "/meetup-status"
+    plan = client.get(url, headers=a).json()["candidates"][0]["id"]
+
+    def share(headers, state, candidate=plan):
+        return client.post(status_url, headers=headers, json={"candidate_id": candidate, "state": state})
+
+    assert share(b, "departed").status_code == 409
+    client.post(url + "/confirm", json={"key": body["a_key"], "candidate_id": plan}).raise_for_status()
+    assert client.get(status_url).status_code == 403
+    assert share({"X-Invite-Key": "guest"}, "arrived").status_code == 403
+    assert share(a, "departed", "another-plan").status_code == 409
+    assert share(a, "unknown").status_code == 422
+    assert client.get(status_url, headers=a).json() == {"selected_id": plan, "walkers": {}}
+    assert share(a, "departed").json()["walkers"] == {"a": "departed"}
+    assert client.get(status_url, headers=b).json()["walkers"] == {"a": "departed"}
+    assert share(b, "arrived").json()["walkers"] == {"a": "departed", "b": "arrived"}
+    for state in ["arrived", "departed"]:
+        assert share(b, state).json()["walkers"]["b"] == "arrived"
+    assert share(a, "arrived").json()["walkers"] == {"a": "arrived", "b": "arrived"}
+    invite = load_invite(token)
+    invite.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    save_invite(invite)
+    assert share(b, "arrived").status_code == 410
+    assert client.get(status_url, headers=a).status_code == 410
+    assert meetup_checkins(token, plan) == {}

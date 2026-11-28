@@ -96,6 +96,44 @@ function promptFor(ev, said) {
   return null;
 }
 
+// A walk owns its narration state, including after a reroute or a change of leg.
+function placeStories(synth) {
+  const heard = new Set();
+  let active = null;
+  function stop() {
+    if (!active) return;
+    active = null;
+    synth.cancel();
+  }
+  function update(ev, poi, text, blocked) {
+    const step = ev?.step;
+    // stepInfo advances to the new step just before the corner.
+    const atTurn = (step?.next && step.toNextM <= SPEAK_NOW_M)
+      || (step?.index > 0 && ev.along - step.current.along_m <= WALK.STEP_NOW_M);
+    if (ev?.type !== "on_route" || atTurn || ev.toTarget <= SPEAK_NOW_M || blocked) {
+      stop();
+      return;
+    }
+    if (!synth || !poi || !text || active || heard.has(poi.id) || synth.speaking || synth.pending) return;
+    let sentence = text;
+    if (typeof Intl.Segmenter === "function") {
+      sentence = "";
+      for (const part of new Intl.Segmenter("en", { granularity: "sentence" }).segment(text)) {
+        sentence += part.segment;
+        // Place names often contain initials and titles, such as "St. Mark's" or "John J. ...".
+        if (!/\b(?:[A-Z]|St|Dr|Mr|Ms|Mrs|Jr|Sr)\.\s*$/.test(sentence)) break;
+      }
+    }
+    const line = new SpeechSynthesisUtterance(sentence.trim());
+    line.lang = "en-US";
+    line.onend = line.onerror = () => { if (active === line) active = null; };
+    heard.add(poi.id);
+    active = line;
+    synth.speak(line);
+  }
+  return { update, stop, get active() { return !!active; } };
+}
+
 function roundDist(m) {
   const r = m < 95 ? Math.max(10, Math.round(m / 10) * 10) : Math.round(m / 50) * 50;
   return r < 1000 ? `${r} m` : `${(m / 1000).toFixed(1)} km`;
@@ -262,7 +300,7 @@ function compassFrom(e, screenAngle = 0) {
 
 if (typeof module !== "undefined") {
   module.exports = { WALK, WalkFollower, projectOnRoute, distanceM, formatRemaining, stepInfo, formatStep,
-                     promptFor, spokenText, settle, bearingDeg, HeadingTracker, compassFrom };
+                     placeStories, promptFor, spokenText, settle, bearingDeg, HeadingTracker, compassFrom };
 }
 
 // ---- The walking view (browser only) ----
@@ -464,6 +502,7 @@ const WALK_ICONS = {
   center: "M12 3v3M12 18v3M3 12h3M18 12h3M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
   voiceOn: "M4 9v6h4l5 4V5L8 9H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11",
   voiceOff: "M4 9v6h4l5 4V5L8 9H4zM17 10l4 4M21 10l-4 4",
+  book: "M12 6C9 4 6 4 3 5v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1zm0 0v14",
   mapApp: "M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14",
 };
 
@@ -546,6 +585,15 @@ function startWalk(legs, opts = {}) {
   const player = typeof Audio !== "undefined" ? new Audio() : null;
   const canSpeak = phoneVoice || !!player;
   let cloudVoice = !!player, speakSeq = 0;
+  const stories = placeStories(phoneVoice ? speechSynthesis : null);
+  let storiesOn = false, lastStoryEvent = null, voiceLoading = false;
+  try { storiesOn = phoneVoice && localStorage.getItem("strollcall:stories") === "on"; } catch (e) { /* default off */ }
+  function reviewStory() {
+    if (!storiesOn || closing) return;
+    stories.update(lastStoryEvent, poiShown, poiIntros?.[poiShown?.id]?.intro,
+      voiceLoading || (player && !player.paused && player.src !== silence)
+      || buddy?.state === "listening" || buddy?.state === "thinking");
+  }
   let voiceOn = false;
   try { voiceOn = canSpeak && localStorage.getItem("strollcall:voice") === "on"; } catch (e) { /* default off */ }
   const said = new Set();
@@ -559,6 +607,8 @@ function startWalk(legs, opts = {}) {
     player.onended = player.onpause = () => speaking(false);
   }
   function hush() {
+    stories.stop();
+    voiceLoading = false;
     speakSeq++;  // a line still on its way is dropped
     if (player && player.src !== silence) player.pause();  // pausing the silence could undo the unlock
     if (phoneVoice) speechSynthesis.cancel();
@@ -576,6 +626,7 @@ function startWalk(legs, opts = {}) {
     hush();  // never queue stale prompts behind new ones
     const seq = speakSeq;
     if (cloudVoice) {
+      voiceLoading = true;
       try {
         const r = await fetch("/api/voice/speak", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text: text.slice(0, 400) }) });
@@ -590,6 +641,8 @@ function startWalk(legs, opts = {}) {
         return;
       } catch (e) {
         if (seq !== speakSeq) return;
+      } finally {
+        if (seq === speakSeq) voiceLoading = false;
       }
     }
     sayOnPhone(text);
@@ -611,7 +664,7 @@ function startWalk(legs, opts = {}) {
     showVoice();
     try { localStorage.setItem("strollcall:voice", voiceOn ? "on" : "off"); } catch (e) { /* fine */ }
     if (voiceOn) { unlockAudio(); say("Voice prompts on."); }  // inside the tap: unlocks audio on iPhone
-    else hush();
+    else if (!stories.active) hush();
   } });
   function showVoice() {
     voiceBtn.setAttribute("aria-pressed", String(voiceOn));
@@ -622,6 +675,20 @@ function startWalk(legs, opts = {}) {
   showVoice();
   if (voiceOn) unlockAudio();  // Voice was left on: the Start walking tap unlocks sound for this walk
   if (!canSpeak) voiceBtn.hidden = true;
+  const storiesBtn = el("button", { type: "button", class: "walk-btn voice-toggle", title: "Read place stories aloud",
+    "aria-label": "Read place stories aloud", "aria-pressed": String(storiesOn), onclick: () => {
+      storiesOn = !storiesOn;
+      storiesBtn.setAttribute("aria-pressed", String(storiesOn));
+      try { localStorage.setItem("strollcall:stories", storiesOn ? "on" : "off"); } catch (e) { /* device only */ }
+      if (storiesOn) {
+        reviewStory();
+        if (!stories.active && !speechSynthesis.speaking && !speechSynthesis.pending) {
+          speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+        }
+      } else stories.stop();
+    } }, walkIcon("book"), el("span", { class: "walk-btn-label" }, "Place stories"));
+  storiesBtn.hidden = !phoneVoice;
+  if (storiesOn && !voiceOn) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
   // Like a map app: once your position is known the map zooms in on you and keeps you in the middle.
   // Dragging the map stops that; the button brings you back.
   const FOLLOW_ZOOM = 17;
@@ -632,8 +699,8 @@ function startWalk(legs, opts = {}) {
       if (me) map.setView(me.getLatLng(), Math.max(map.getZoom(), FOLLOW_ZOOM));
     } }, walkIcon("center"));
 
-  const top = el("div", { class: "walk-top" }, stepEl, toEl, noticeEl, poiEl, screenNote);
-  const side = el("div", { class: "walk-side" }, recenter, voiceBtn, fallback);
+  const top = el("div", { class: "walk-top" }, stepEl, toEl, noticeEl, opts.meetupPanel, poiEl, screenNote);
+  const side = el("div", { class: "walk-side" }, recenter, voiceBtn, storiesBtn, fallback);
   const bar = el("div", { class: "walk-bar walk-actions" }, statsEl, el("div", { class: "walk-talk" }), endBtn);
   // The walking buddy (js/buddy.js), bottom left: walks along, celebrates arrival.
   const buddy = typeof makeBuddy === "function" ? makeBuddy() : null;
@@ -664,6 +731,8 @@ function startWalk(legs, opts = {}) {
   };
 
   function showLeg() {
+    stories.stop();
+    poiEl.replaceChildren(); poiShown = null; lastStoryEvent = null;
     const leg = follower.current;
     if (routeLine) routeLine.remove();
     if (targetMarker) targetMarker.remove();
@@ -785,7 +854,14 @@ function startWalk(legs, opts = {}) {
         : el("button", { class: "primary", onclick: () => finish(true) }, "Finish walk"))));
   }
 
+  function showPoiCard() {
+    poiEl.replaceChildren(poiCard(poiShown, () => {
+      stories.stop(); poiEl.replaceChildren(); poiShown = null;
+    }));
+  }
+
   function onFix(pos) {
+    if (closing) return;
     const fix = { lat: pos.coords.latitude, lon: pos.coords.longitude, accuracy: pos.coords.accuracy, t: pos.timestamp / 1000 };
     const ll = [fix.lat, fix.lon];
     lastPos = ll;
@@ -804,7 +880,9 @@ function startWalk(legs, opts = {}) {
     if (first && follow) map.setView(ll, FOLLOW_ZOOM);  // jump in from the route overview
     else if (follow) map.panTo(ll);
     const ev = follower.update(fix);
-    say(promptFor(ev, said));
+    lastStoryEvent = ev;
+    const prompt = promptFor(ev, said);
+    say(prompt);
     if (ev.type !== "arrived") setStep(ev.step);
     if (ev.type === "arrived") statsEl.replaceChildren(el("div", { class: "walk-min" }, el("b", {}, "Arrived")),
       el("div", { class: "walk-dist" }, el("b", {}, `~${WALK.ARRIVE_M} m`), " or closer"));
@@ -812,10 +890,11 @@ function startWalk(legs, opts = {}) {
     if (ev.poi) {
       poiShown = ev.poi;
       passed.push({ id: ev.poi.id, name: ev.poi.name, category: ev.poi.category });
-      poiEl.replaceChildren(poiCard(ev.poi, () => { poiEl.replaceChildren(); poiShown = null; }));
+      showPoiCard();
     } else if (poiShown && distanceM(ll, [poiShown.lat, poiShown.lon]) > 2 * WALK.POI_NEAR_M + WALK.POI_SLACK_M) {
       poiEl.replaceChildren(); poiShown = null;  // walked on
     }
+    if (!prompt || !voiceOn) reviewStory();
     if (ev.type === "weak_signal") notice(`Weak GPS signal (about ${Math.round(fix.accuracy)} m). Times are rough until it improves.`, "warn");
     else if (ev.type === "off_route") notice(ev.offFor > 5 ? "You may be off the route…" : "", ev.offFor > 5 ? "warn" : "");
     else if (ev.type === "replan") replan(ev);
@@ -864,7 +943,9 @@ function startWalk(legs, opts = {}) {
       finished_at: new Date().toISOString() });
   }
 
-  loadPoiIntros();
+  loadPoiIntros().then(() => {
+    if (!closing && poiShown) { showPoiCard(); reviewStory(); }
+  });
   showLeg();
   const total = follower.legs.reduce((m, l) => m + legM(l), 0), r = formatRemaining(total, mPerMin);
   const loop = follower.legs[0].kind === "turnaround";

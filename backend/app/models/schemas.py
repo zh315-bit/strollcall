@@ -74,6 +74,7 @@ class Invite(BaseModel):
     status: str  # pending / planning / proposed / confirmed / expired
     expires_at: datetime
     invite_text: str
+    adopted_duration_min: int | None = None
     a_intent: WalkIntent
     b_intent: WalkIntent | None = None
     candidates: list[MeetupCandidate] = []

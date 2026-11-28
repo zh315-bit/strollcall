@@ -17,7 +17,8 @@ from pydantic import BaseModel
 from app.core.errors import ProviderError
 from app.core.geo import haversine_m
 from app.models.db import (
-    feedback_roles, load_invite, load_invite_extra, save_feedback, save_invite, save_invite_extra,
+    clear_meetup_checkins, meetup_checkins, save_meetup_checkin,
+    adopt_failed_invite, feedback_roles, load_invite, load_invite_extra, save_feedback, save_invite, save_invite_extra,
 )
 from app.models.schemas import Invite, MeetupCandidate, Place, RouteLeg, WalkIntent, WalkOptions
 
@@ -38,6 +39,8 @@ class InviteView(BaseModel):
     expires_at: datetime
     invite_text: str
     a_intent: WalkIntent
+    adopted_duration_min: int | None = None
+    offered_duration_min: int | None = None
     b_intent: WalkIntent | None = None
     candidates: list[MeetupCandidate] = []
     selected_id: str | None = None
@@ -142,6 +145,7 @@ def _expire_if_due(invite: Invite) -> Invite:
         _strip_routes(invite)
         save_invite(invite)
         public, _ = load_invite_extra(invite.token)
+        clear_meetup_checkins(invite.token)
         save_invite_extra(invite.token, public, None)
     return invite
 
@@ -203,12 +207,17 @@ def view(token: str, key: str | None = None) -> InviteView | None:
             update["b_leg"] = trim_start(c.b_leg)
         candidates.append(c.model_copy(update=update))
     sources = public.get("sources", {})
+    failure = public.get("failure") if invite.status == "error" else None
+    offered_minutes = None
+    if failure and role in ("a", "b") and private and private.get("longer_candidates"):
+        offered_minutes = failure.get("needs_duration_min")
     return InviteView(
         token=invite.token, role=role, status=invite.status, expires_at=invite.expires_at,
         invite_text=invite.invite_text, a_intent=invite.a_intent, b_intent=invite.b_intent,
         candidates=candidates, selected_id=invite.selected_id, error=invite.error,
         places=public.get("places", {}), tradeoff=public.get("tradeoff"), reasons=public.get("reasons", {}),
-        failure=public.get("failure"), notes=public.get("notes", []),
+        adopted_duration_min=invite.adopted_duration_min,
+        offered_duration_min=offered_minutes, failure=failure, notes=public.get("notes", []),
         progress=_live.get(token) or public.get("progress"),
         image_url=public.get("image_url"),
         feedback_given=role in ("a", "b") and role in feedback_roles(token),
@@ -392,6 +401,12 @@ def run_planning(token: str) -> None:
     if plan.status != "proposed":
         invite.status, invite.error = "error", plan.status
         public["failure"] = plan.failure.model_dump() if plan.failure else None
+        longer = plan._longer_plan
+        if longer is not None:
+            apply_a_options(longer, a_options, routing, places)
+            private["longer_candidates"] = [c.model_dump(mode="json") for c in longer.candidates]
+            public["places"] = {k: v.model_dump(mode="json") for k, v in longer.places.items()}
+            public["tradeoff"] = neg.tradeoff if b_text else None
         _finish(token, invite, public, private, started, timings)
         return
 
@@ -421,12 +436,33 @@ def _finish(token: str, invite: Invite, public: dict, private: dict, started: fl
     """Save the result and the final progress together, then drop the in-memory copy."""
     public["progress"] = _progress(token, "done", started, timings)
     _event(public, "planned")
-    save_invite(invite)
     save_invite_extra(token, public, private)
+    save_invite(invite)
     with _live_lock:
         _live.pop(token, None)
     log.info("invite planned: %s in %.1f s; stages %s", invite.error or invite.status,
              public["progress"]["seconds"]["done"], public["progress"]["timings"])
+
+
+def adopt_longer_walk(token: str, key: str, minutes: int) -> None:
+    invite = load_invite(token)
+    if invite is None:
+        raise InviteError(404, "invite not found")
+    if _expire_if_due(invite).status == "expired":
+        raise InviteError(410, "this invite has expired")
+    if role_of(token, key) not in ("a", "b"):
+        raise InviteError(403, "only A or B can adopt a longer walk")
+    if invite.adopted_duration_min == minutes:
+        return
+    public, private = load_invite_extra(token)
+    failure = public.get("failure") or {}
+    if (invite.error != "no_feasible_plan" or not failure.get("verified")
+            or failure.get("suggestion_type") != "longer_time" or failure.get("needs_duration_min") != minutes
+            or not private or not private.get("longer_candidates")):
+        raise InviteError(409, "this duration is not available for this invite")
+    invite.candidates = [MeetupCandidate.model_validate(c) for c in private["longer_candidates"]]
+    invite.status, invite.error, invite.adopted_duration_min = "proposed", None, minutes
+    adopt_failed_invite(invite, _now().isoformat())
 
 
 def confirm(token: str, key: str | None, candidate_id: str | None) -> None:
@@ -446,6 +482,23 @@ def confirm(token: str, key: str | None, candidate_id: str | None) -> None:
     public, private = load_invite_extra(token)
     if _event(public, "confirmed"):
         save_invite_extra(token, public, private)
+
+
+def meetup_status(token, key, candidate=None, state=None):
+    invite = load_invite(token)
+    if invite is None:
+        raise InviteError(404, "invite not found")
+    if _expire_if_due(invite).status == "expired":
+        raise InviteError(410, "this invite has expired")
+    role = role_of(token, key)
+    if role not in ("a", "b"):
+        raise InviteError(403, "only the two walkers can see or share meetup updates")
+    if state is not None:
+        if invite.status != "confirmed" or candidate != invite.selected_id:
+            raise InviteError(409, "open the confirmed plan to share a meetup update")
+        save_meetup_checkin(token, candidate, role, state, _now().isoformat())
+    return {"selected_id": invite.selected_id,
+            "walkers": meetup_checkins(token, invite.selected_id) if invite.selected_id else {}}
 
 
 ANSWERS = ("yes", "no", "not_sure")

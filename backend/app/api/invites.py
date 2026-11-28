@@ -1,6 +1,7 @@
 """Invite endpoints (DEV_DOC section 7). Accepting starts planning; there is no separate plan call."""
 
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Response
 from pydantic import BaseModel, Field
@@ -86,6 +87,20 @@ def accept_invite(token: str, req: AcceptRequest, background: BackgroundTasks) -
     return AcceptResponse(b_key=b_key, view=invites.view(token, b_key))
 
 
+class AdoptDurationRequest(BaseModel):
+    key: str
+    duration_min: int = Field(ge=15, le=60)
+
+
+@router.post("/{token}/adopt-duration")
+def adopt_duration(token: str, req: AdoptDurationRequest) -> invites.InviteView:
+    try:
+        invites.adopt_longer_walk(token, req.key, req.duration_min)
+    except invites.InviteError as e:
+        _raise(e)
+    return invites.view(token, req.key)
+
+
 @router.post("/{token}/confirm")
 def confirm_invite(token: str, req: ConfirmRequest) -> invites.InviteView:
     try:
@@ -93,6 +108,28 @@ def confirm_invite(token: str, req: ConfirmRequest) -> invites.InviteView:
     except invites.InviteError as e:
         _raise(e)
     return invites.view(token, req.key)
+
+
+class MeetupCheckin(BaseModel):
+    candidate_id: str
+    state: Literal["departed", "arrived"]
+
+
+@router.get("/{token}/meetup-status")
+def get_meetup_status(token: str, response: Response, x_invite_key: str | None = Header(default=None)):
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return invites.meetup_status(token, x_invite_key)
+    except invites.InviteError as e:
+        _raise(e)
+
+
+@router.post("/{token}/meetup-status")
+def share_meetup_status(token: str, req: MeetupCheckin, x_invite_key: str | None = Header(default=None)):
+    try:
+        return invites.meetup_status(token, x_invite_key, req.candidate_id, req.state)
+    except invites.InviteError as e:
+        _raise(e)
 
 
 class FeedbackRequest(invites.Feedback):

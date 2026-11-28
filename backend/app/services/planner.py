@@ -13,7 +13,7 @@ import statistics
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr
 
 from app.core.errors import ProviderError
 from app.core.geo import haversine_m
@@ -715,6 +715,7 @@ class PlanFailure(BaseModel):
 
 
 class PlanResult(BaseModel):
+    _longer_plan: "PlanResult | None" = PrivateAttr(default=None)
     status: str  # proposed / no_feasible_plan / routing_unavailable / places_unavailable
     candidates: list[MeetupCandidate] = []
     places: dict[str, Place] = {}  # meeting and endpoint places of the candidates
@@ -806,11 +807,16 @@ def plan_walk(
     if result.status == "no_feasible_plan":
         # Replanning is cheap only on the local graph; ORS would spend quota, mocks lack data.
         replan = None
+        checked = None
         if getattr(ors, "name", "") == "local":
             def replan(i):
-                return _plan(a, b, i, overpass, ors, depart_at, weights, joint, endpoint_options,
-                             wishes, people, pass_by).status == "proposed"
+                nonlocal checked
+                checked = _plan(a, b, i, overpass, ors, depart_at, weights, joint, endpoint_options,
+                                wishes, people, pass_by)
+                return checked.status == "proposed"
         result.failure = explain_failure(result.stats, intent, replan)
+        if result.failure.verified and result.failure.suggestion_type == "longer_time":
+            result._longer_plan = checked
         log.info("planner: no feasible plan, binding %s; suggestion %s",
                  result.failure.constraint, result.failure.suggestion_type)
     if debug:

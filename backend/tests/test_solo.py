@@ -77,3 +77,40 @@ def test_solo_api_labels_sources_and_stores_nothing(town, monkeypatch):
     assert body["status"] == "proposed" and body["sources"]["routing"] == "local"
     assert body["sources"]["wishes"] == "mock" and body["demo_data"] is True
     assert "origin" not in str(body)  # the start point is used once and not echoed back
+
+
+def test_revisit_uses_saved_id_and_todays_origin(town, monkeypatch):
+    monkeypatch.setattr("app.providers.get_routing", lambda: town["routing"])
+    monkeypatch.setattr("app.providers.get_places", lambda: town["places"])
+    near, cafe, *_ = town["places"].destination_candidates(*town["origin"], 400)
+    body = {"origin": {"lat": near.lat, "lon": near.lon}, "destination_id": cafe.id,
+            "last_location": {"lat": cafe.lat, "lon": cafe.lon}, "duration_min": 25}
+    client = TestClient(app)
+
+    def revisit(**changes):
+        response = client.post("/api/solo/revisit", json={**body, **changes})
+        response.raise_for_status()
+        return response.json()
+
+    plan = revisit()
+    assert list(plan["places"]) == [cafe.id] and len(plan["candidates"]) == 1
+    leg = plan["candidates"][0]["leg"]
+    assert leg["geometry"][0] == [near.lat, near.lon] and leg["geometry"][-1] == [cafe.lat, cafe.lon]
+    assert "listed as open" in plan["candidates"][0]["rationale"]
+    assert revisit(duration_min=1)["status"] == "over_budget"
+    assert revisit(destination_id="gone")["status"] == "destination_unavailable"
+
+
+def test_revisit_checks_opening_hours_at_routed_arrival(town):
+    from app.services.solo import revisit_destination
+
+    near, cafe, *_ = town["places"].destination_candidates(*town["origin"], 400)
+    assert near.opening_hours is None
+    def plan(place, hour, minute):
+        return revisit_destination(town["origin"], place.id, (place.lat, place.lon), 25,
+                                   town["places"], town["routing"], SAT_15.replace(hour=hour, minute=minute))
+
+    cafe.opening_hours = "Sa 15:00-15:30"
+    assert plan(cafe, 14, 55).status == "proposed"  # opens during the walk
+    assert plan(cafe, 15, 25).status == "destination_closed"
+    assert "opening hours unknown" in plan(near, 15, 25).candidates[0].rationale

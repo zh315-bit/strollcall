@@ -113,7 +113,9 @@ async function render() {
       cards.push(el("section", { class: "card walk-item" },
         el("span", { class: "status" }, `${when} · On your own · Walked`),
         el("p", {}, `${w.planned_min} min, ending at ${w.dest.name}`),
-        el("a", { href: "/new" }, "Plan another walk")));
+        w.dest.id && Number.isFinite(w.dest.lat) && Number.isFinite(w.dest.lon) && w.planned_min > 0
+          ? el("a", { href: `/new#revisit=${encodeURIComponent(w.solo)}` }, "Walk here again")
+          : el("a", { href: "/new" }, "Plan another walk")));
       cards.push(soloRecap(w));
       continue;
     }

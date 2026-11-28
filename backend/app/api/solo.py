@@ -53,3 +53,28 @@ def solo_plan(req: SoloRequest) -> SoloResponse:
                      pass_by=resolve_pass_by([*req.pass_by_ids, *req.options.pass_place_ids]), options=req.options)
     return SoloResponse(**plan.model_dump(), sources=sources,
                         demo_data=any(v in ("mock", "default") for v in sources.values()))
+
+
+class RevisitRequest(BaseModel):
+    origin: LatLon
+    destination_id: str = Field(min_length=1, max_length=128)
+    last_location: LatLon
+    duration_min: int = Field(ge=1, le=120)
+
+
+@router.post("/revisit")
+def revisit(req: RevisitRequest) -> SoloResponse:
+    from app.providers import get_places, get_routing
+    from app.services.solo import revisit_destination
+
+    origin = (req.origin.lat, req.origin.lon)
+    if msg := outside_message(origin):
+        return SoloResponse(status="outside_area", error=msg)
+    try:
+        places, routing = get_places(), get_routing()
+        plan = revisit_destination(origin, req.destination_id, (req.last_location.lat, req.last_location.lon),
+                                   req.duration_min, places, routing, datetime.now(NYC))
+    except ProviderError as e:
+        return SoloResponse(status=e.code, error=e.message)
+    sources = {"routing": routing.name, "places": places.name}
+    return SoloResponse(**plan.model_dump(), sources=sources, demo_data="mock" in sources.values())
