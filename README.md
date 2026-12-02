@@ -23,6 +23,17 @@ hour comes from measured data, and a checker throws out any model claim the data
 Built for the Meta Global AI Developer Hackathon (Oct 28 – Nov 4, 2026). All code in this
 repository was written during the event; no code from earlier projects was reused.
 
+## At a glance
+
+| | |
+|---|---|
+| **Event** | Meta Global AI Developer Hackathon, Oct 28 – Nov 4, 2026 · solo project |
+| **What it is** | A live web app that plans a real walk in New York from a sentence like "25 minutes, quiet streets, coffee at the end", guides you turn by turn, and finds a fair meeting point when you walk with a friend |
+| **What makes it different** | AI reads what you want; every route, minute, place and opening hour comes from our own measured map data, and a checker throws out any model claim the data can't back up |
+| **Tech** | Python · FastAPI · NumPy/SciPy (our own 139,106-node walking graph from OpenStreetMap) · Meta Muse models (Spark, Glimmer open weights on a Modal H200 GPU, Image, Voice) · ElevenLabs · Leaflet · Postgres (Neon) · deployed on Render |
+| **Results** | Routes planned in 29 ms · 6.5× faster wish reading with the self-hosted open-weights model · 12 / 12 benchmark pairs correct · 296 offline tests |
+| **Try it** | **[strollcall.onrender.com](https://strollcall.onrender.com)** (free hosting: the first load can take ~30 s while the server wakes up) |
+
 ## Why not a map app, or just ask a chatbot?
 
 | | A map app | A general-purpose AI chatbot | **StrollCall** |
@@ -141,6 +152,10 @@ only that file (no planning at load) and hides the section without it. The curre
 
 **My walks and recaps.** Finished walks are kept on the phone (My walks); a recap can be shared as a link
 without any start point.
+
+---
+
+# Technical details
 
 ## How it works
 
